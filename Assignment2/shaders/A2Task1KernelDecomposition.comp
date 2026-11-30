@@ -1,0 +1,41 @@
+#version 450
+
+/* built in:
+in uvec3 gl_NumWorkGroups;
+in uvec3 gl_WorkGroupID;
+in uvec3 gl_LocalInvocationID;
+in uvec3 gl_GlobalInvocationID;
+in uint  gl_LocalInvocationIndex;
+*/
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushStruct {
+    uint size;
+    uint offset;
+} p;
+
+layout(binding = 0) buffer inBuffer { uint v[]; };
+layout(binding = 1) buffer outBuffer { uint g_v[]; };
+
+// TODO: Shared variables
+shared uint sdata[gl_WorkGroupSize.x];
+
+void main() {
+    // TODO: Kernel implementation
+    const uint N = gl_WorkGroupSize.x;
+    uint tid = gl_LocalInvocationID.x;
+    uint i = gl_WorkGroupID.x * 2u * N + tid;
+    uint a = (i < p.size) ? v[i] : 0u;
+    uint b = (i + N < p.size) ? v[i + N] : 0u;
+    sdata[tid] = a + b;
+    barrier();
+
+    for (uint s = N / 2u; s > 0u; s >>= 1u) {
+        if (tid < s)
+            sdata[tid] += sdata[tid + s];
+        barrier();
+    }
+
+    if (tid == 0u)
+        g_v[gl_WorkGroupID.x] = sdata[0];
+}

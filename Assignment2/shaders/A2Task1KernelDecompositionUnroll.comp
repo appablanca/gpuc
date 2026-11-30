@@ -1,0 +1,48 @@
+#version 450
+
+/* built in:
+in uvec3 gl_NumWorkGroups;
+in uvec3 gl_WorkGroupID;
+in uvec3 gl_LocalInvocationID;
+in uvec3 gl_GlobalInvocationID;
+in uint  gl_LocalInvocationIndex;
+*/
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushStruct {
+    uint size;
+    uint offset;
+} p;
+
+layout(binding = 0) buffer inBuffer { uint v[]; };
+layout(binding = 1) buffer outBuffer { uint g_v[]; };
+
+// TODO: Shared variables
+shared uint sdata[gl_WorkGroupSize.x];
+
+void main() {
+    // TODO: Kernel implementation
+    const uint N = gl_WorkGroupSize.x;
+    uint tid = gl_LocalInvocationID.x;
+    uint i = gl_WorkGroupID.x * 2u * N + tid;
+    uint a = (i < p.size) ? v[i] : 0u;
+    uint b = (i + N < p.size) ? v[i + N] : 0u;
+    sdata[tid] = a + b;
+    barrier();
+
+    for (uint s = N / 2u; s > 32u; s >>= 1u) {
+        if (tid < s)
+            sdata[tid] += sdata[tid + s];
+        barrier();
+    }
+
+    if (N >= 64u) { if (tid < 32u) sdata[tid] += sdata[tid + 32u]; barrier(); }
+    if (N >= 32u) { if (tid < 16u) sdata[tid] += sdata[tid + 16u]; barrier(); }
+    if (N >= 16u) { if (tid <  8u) sdata[tid] += sdata[tid +  8u]; barrier(); }
+    if (N >=  8u) { if (tid <  4u) sdata[tid] += sdata[tid +  4u]; barrier(); }
+    if (N >=  4u) { if (tid <  2u) sdata[tid] += sdata[tid +  2u]; barrier(); }
+    if (N >=  2u) { if (tid <  1u) sdata[tid] += sdata[tid +  1u]; }
+
+    if (tid == 0u)
+        g_v[gl_WorkGroupID.x] = sdata[0];
+}
