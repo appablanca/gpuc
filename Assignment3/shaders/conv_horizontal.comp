@@ -1,0 +1,64 @@
+#version 450
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(constant_id = 2) const int kernelRadius=5;
+layout(constant_id = 3) const int H_ELEMENTS = 3;
+
+layout(push_constant) uniform PushStruct {
+    uint width;
+    uint height;
+    uint pitch;
+    float kernelWeight;
+    float[32] kernel;
+} p;
+
+// these variables are reversed for the vertical pass
+// because the output of current pass is input of next pass
+layout(binding = 0) buffer inBuf { float v[]; };
+layout(binding = 1) buffer outBuf { float o_v[]; };
+// local memory will hold the center pixels + halo
+shared float[gl_WorkGroupSize.y][gl_WorkGroupSize.x * (H_ELEMENTS + 2)] tile;
+
+void main(){
+    uvec2 Wgid = gl_WorkGroupID.xy;
+    uvec2 Lid = gl_LocalInvocationID.xy;
+    uvec2 Wgs = gl_WorkGroupSize.xy;
+
+    const int baseX = int(Wgid.x * Wgs.x * H_ELEMENTS) - int(Wgs.x);
+    const int baseY = int(Wgid.y * Wgs.y);
+    const int y = baseY + int(Lid.y);
+    const int offset = y * int(p.pitch);
+    const bool rowValid = y < int(p.height);
+
+    //the left halo border of the tile
+    {
+        int x = baseX + int(Lid.x);
+        tile[Lid.y][Lid.x] = (rowValid && x >= 0 && x < int(p.width)) ? v[offset + x] : 0.0;
+    }
+
+    //Load main data + right halo
+    for (int i = 1; i <= H_ELEMENTS + 1; i++) {
+        int x = baseX + i * int(Wgs.x) + int(Lid.x);
+        tile[Lid.y][i * Wgs.x + Lid.x] = (rowValid && x < int(p.width)) ? v[offset + x] : 0.0;
+    }
+
+    // Sync the work-items after loading
+    barrier();
+
+    if (!rowValid)
+        return;
+
+    //Compute and store results
+    for (int i = 1; i <= H_ELEMENTS; i++) {
+        int lx = i * int(Wgs.x) + int(Lid.x);
+        int x = baseX + lx;
+        if (x >= int(p.width))
+            break;
+
+        float value = 0.0;
+        for (int k = -kernelRadius; k <= kernelRadius; k++)
+            value += tile[Lid.y][lx + k] * p.kernel[kernelRadius + k];
+
+        o_v[offset + x] = value;
+    }
+}

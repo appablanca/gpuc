@@ -1,0 +1,64 @@
+#version 450
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(constant_id = 2) const int kernelRadius=5;
+layout(constant_id = 3) const int V_ELEMENTS = 3;
+
+layout(push_constant) uniform PushStruct {
+    uint width;
+    uint height;
+    uint pitch;
+    float kernelWeight;
+    float[32] kernel;
+} p;
+
+// these bindings are reversed for the vertical
+layout(binding = 0) buffer outBuf { float o_v[]; };
+layout(binding = 1) buffer inBuf { float v[]; };
+// local memory will hold the center pixels + halo
+shared float[gl_WorkGroupSize.y * (V_ELEMENTS + 2)][gl_WorkGroupSize.x] tile;
+
+void main(){
+    uvec2 Wgid = gl_WorkGroupID.xy;
+    uvec2 Lid = gl_LocalInvocationID.xy;
+    uvec2 Wgs = gl_WorkGroupSize.xy;
+
+    const int x = int(Wgid.x * Wgs.x + Lid.x);
+    const int baseY = int(Wgid.y * Wgs.y * V_ELEMENTS) - int(Wgs.y);
+    const bool colValid = x < int(p.width);
+
+    // Load top halo + main data + bottom halo
+    for (int i = 0; i <= V_ELEMENTS + 1; i++) {
+        int ly = i * int(Wgs.y) + int(Lid.y);
+        int y = baseY + ly;
+        bool needed = true;
+        if (i == 0)
+            needed = int(Lid.y) >= int(Wgs.y) - kernelRadius;
+        else if (i == V_ELEMENTS + 1)
+            needed = int(Lid.y) < kernelRadius;
+
+        float val = 0.0;
+        if (needed && colValid && y >= 0 && y < int(p.height))
+            val = v[y * int(p.pitch) + x];
+        tile[ly][Lid.x] = val;
+    }
+
+    barrier();
+
+    if (!colValid)
+        return;
+
+    // Compute and store results
+    for (int i = 1; i <= V_ELEMENTS; i++) {
+        int ly = i * int(Wgs.y) + int(Lid.y);
+        int y = baseY + ly;
+        if (y >= int(p.height))
+            break;
+
+        float value = 0.0;
+        for (int k = -kernelRadius; k <= kernelRadius; k++)
+            value += tile[ly + k][Lid.x] * p.kernel[kernelRadius + k];
+
+        o_v[y * int(p.pitch) + x] = value;
+    }
+}

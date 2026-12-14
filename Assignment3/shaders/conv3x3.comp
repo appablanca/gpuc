@@ -1,0 +1,56 @@
+#version 450
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushStruct {
+    uint width;
+    uint height;
+    uint pitch;
+    float kernelWeight;
+    float[9] kernel;
+} p;
+
+layout(binding = 0) buffer inBuf { float v[]; };
+layout(binding = 1) buffer outBuf { float o_v[]; };
+// local memory will hold the center pixels + halo
+const uint TILE_W = gl_WorkGroupSize.x + 2;
+const uint TILE_H = gl_WorkGroupSize.y + 2;
+shared float[gl_WorkGroupSize.y + 2][gl_WorkGroupSize.x + 2] tile;
+
+float loadPixel(int x, int y) {
+    if (x < 0 || y < 0 || x >= int(p.width) || y >= int(p.height))
+        return 0.0;
+    return v[int(p.pitch) * y + x];
+}
+
+void main() {
+    uvec2 Gid = gl_GlobalInvocationID.xy;
+    uvec2 Lid = gl_LocalInvocationID.xy;
+    uint TILE_X = gl_WorkGroupSize.x;
+    uint TILE_Y = gl_WorkGroupSize.y;
+
+    const int baseX = int(gl_WorkGroupID.x * TILE_X) - 1;
+    const int baseY = int(gl_WorkGroupID.y * TILE_Y) - 1;
+
+    // load the tile + halo from global to local memory
+    const uint nThreads = TILE_X * TILE_Y;
+    const uint nTile = TILE_W * TILE_H;
+    for (uint i = Lid.y * TILE_X + Lid.x; i < nTile; i += nThreads) {
+        uint ty = i / TILE_W;
+        uint tx = i % TILE_W;
+        tile[ty][tx] = loadPixel(baseX + int(tx), baseY + int(ty));
+    }
+
+    barrier();
+
+    if (Gid.x >= p.width || Gid.y >= p.height)
+        return;
+
+    float value = 0.0;
+    for (uint ky = 0; ky < 3; ky++)
+        for (uint kx = 0; kx < 3; kx++)
+            value += tile[Lid.y + ky][Lid.x + kx] * p.kernel[ky * 3 + kx];
+
+    // write to global memory
+    o_v[p.pitch * Gid.y + Gid.x] = value * p.kernelWeight;
+}
